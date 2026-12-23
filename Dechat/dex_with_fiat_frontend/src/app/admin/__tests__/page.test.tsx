@@ -45,6 +45,14 @@ vi.mock('@/components/AuditTable', () => ({
   default: (props: { onRefresh?: () => void }) => auditTableMock(props),
 }));
 
+vi.mock('@/components/AdminCircuitBreakerPanel', () => ({
+  default: () => null,
+}));
+
+vi.mock('@/components/AdminMultisigPanel', () => ({
+  default: () => null,
+}));
+
 vi.mock('next/link', () => ({
   default: ({
     children,

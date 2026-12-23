@@ -8,6 +8,7 @@ import {
   scValToNative,
   rpc,
   Horizon,
+  xdr,
 } from '@stellar/stellar-sdk';
 import { stroopsToXlm } from '@/lib/stroops';
 import { clientEnv as env } from '@/lib/clientEnv';
@@ -316,9 +317,13 @@ export async function withdrawFromContract(
 // ── Read-only view calls (no signature needed) ────────────────────────────
 
 /** Simulate a read-only contract call and return the decoded return value. */
-async function viewCall<T>(functionName: string): Promise<T> {
-  // Check in-memory cache first
-  const cached = getCachedValue<T>(functionName);
+async function viewCall<T>(
+  functionName: string,
+  args: xdr.ScVal[] = [],
+): Promise<T> {
+  // Check in-memory cache first (argument-free calls only)
+  const cached =
+    args.length === 0 ? getCachedValue<T>(functionName) : undefined;
   if (cached !== undefined) {
     return cached;
   }
@@ -339,7 +344,7 @@ async function viewCall<T>(functionName: string): Promise<T> {
     fee: BASE_FEE,
     networkPassphrase: NETWORK_PASSPHRASE,
   })
-    .addOperation(contract.call(functionName))
+    .addOperation(contract.call(functionName, ...args))
     .setTimeout(30)
     .build();
 
@@ -351,7 +356,7 @@ async function viewCall<T>(functionName: string): Promise<T> {
     ?.retval;
   if (!retval) throw new Error('No return value');
   const result = scValToNative(retval) as T;
-  setCachedValue(functionName, result);
+  if (args.length === 0) setCachedValue(functionName, result);
   return result;
 }
 
@@ -736,4 +741,218 @@ export function formatDurationSeconds(totalSeconds: number): string {
   if (hours < 24) return `${hours}h ${minutes % 60}m`;
   const days = Math.floor(hours / 24);
   return `${days}d ${hours % 24}h`;
+}
+
+// ── Circuit breaker & multisig admin (#1809, #1810) ───────────────────────
+
+/** Submits an admin-signed contract call and clears the read cache. */
+async function invokeAdmin(
+  publicKey: string,
+  op: ReturnType<Contract['call']>,
+  signTx: (xdr: string) => Promise<string>,
+  onHashKnown?: (hash: string) => void,
+): Promise<string> {
+  const { assembledXdr } = await buildAndSimulate(publicKey, op);
+  const signed = await signTx(assembledXdr);
+  const hash = await submitAndWait(signed, onHashKnown);
+  clearCache();
+  return hash;
+}
+
+export interface CircuitBreakerState {
+  tripped: boolean;
+  threshold: bigint;
+  resetWindowLedgers: number;
+}
+
+/** Reads the circuit breaker's tripped flag, threshold and reset window. */
+export async function getCircuitBreakerState(): Promise<CircuitBreakerState> {
+  const [tripped, threshold, resetWindowLedgers] = await Promise.all([
+    viewCall<boolean>('is_circuit_breaker_tripped'),
+    viewCall<bigint>('get_circuit_breaker_threshold'),
+    viewCall<number>('get_circuit_breaker_reset_window'),
+  ]);
+  return {
+    tripped,
+    threshold: BigInt(threshold),
+    resetWindowLedgers: Number(resetWindowLedgers),
+  };
+}
+
+/** Admin-signed: clears a tripped circuit breaker. */
+export function resetCircuitBreaker(
+  adminPublicKey: string,
+  signTx: (xdr: string) => Promise<string>,
+  onHashKnown?: (hash: string) => void,
+): Promise<string> {
+  const contract = new Contract(CONTRACT_ID);
+  return invokeAdmin(
+    adminPublicKey,
+    contract.call('reset_circuit_breaker'),
+    signTx,
+    onHashKnown,
+  );
+}
+
+/** Admin-signed: sets the circuit breaker threshold directly. */
+export function setCircuitBreakerThreshold(
+  adminPublicKey: string,
+  threshold: bigint,
+  signTx: (xdr: string) => Promise<string>,
+  onHashKnown?: (hash: string) => void,
+): Promise<string> {
+  const contract = new Contract(CONTRACT_ID);
+  return invokeAdmin(
+    adminPublicKey,
+    contract.call(
+      'set_circuit_breaker_threshold',
+      nativeToScVal(threshold, { type: 'i128' }),
+    ),
+    signTx,
+    onHashKnown,
+  );
+}
+
+export interface MultisigProposalInfo {
+  id: number;
+  creator: string;
+  opType: string;
+  approvals: string[];
+  executed: boolean;
+  createdAtLedger: number;
+}
+
+interface RawMultisigProposal {
+  creator: string;
+  action: { op_type: string };
+  approvals: string[];
+  executed: boolean;
+  created_at: number;
+}
+
+/** Fetches a multisig proposal by id. Returns `null` when it does not exist. */
+export async function getMultisigProposal(
+  id: number,
+): Promise<MultisigProposalInfo | null> {
+  const raw = await viewCall<RawMultisigProposal | null>(
+    'get_multisig_proposal',
+    [nativeToScVal(BigInt(id), { type: 'u64' })],
+  );
+  if (!raw) return null;
+  return {
+    id,
+    creator: raw.creator,
+    opType: String(raw.action.op_type),
+    approvals: raw.approvals,
+    executed: raw.executed,
+    createdAtLedger: Number(raw.created_at),
+  };
+}
+
+/** Returns the multisig approval threshold. */
+export async function getMultisigThreshold(): Promise<number> {
+  return Number(await viewCall<number>('get_multisig_threshold'));
+}
+
+/** Returns the addresses allowed to propose and approve multisig actions. */
+export async function getMultisigSigners(): Promise<string[]> {
+  return viewCall<string[]>('get_multisig_signers');
+}
+
+/** Encodes an i128 as the 16-byte big-endian payload the contract expects. */
+function i128ToBytes(value: bigint): Buffer {
+  const buf = Buffer.alloc(16);
+  buf.writeBigInt64BE(BigInt.asIntN(64, value >> 64n), 0);
+  buf.writeBigUInt64BE(BigInt.asUintN(64, value), 8);
+  return buf;
+}
+
+/** Proposes a `set_circuit_breaker_threshold` action for multisig approval. */
+export function proposeCircuitBreakerThreshold(
+  proposerPublicKey: string,
+  threshold: bigint,
+  signTx: (xdr: string) => Promise<string>,
+  onHashKnown?: (hash: string) => void,
+): Promise<string> {
+  const contract = new Contract(CONTRACT_ID);
+  // BatchAdminOp is a struct: { op_type: Symbol, payload: Bytes }
+  const action = xdr.ScVal.scvMap([
+    new xdr.ScMapEntry({
+      key: xdr.ScVal.scvSymbol('op_type'),
+      val: xdr.ScVal.scvSymbol('set_circuit_breaker_threshold'),
+    }),
+    new xdr.ScMapEntry({
+      key: xdr.ScVal.scvSymbol('payload'),
+      val: xdr.ScVal.scvBytes(i128ToBytes(threshold)),
+    }),
+  ]);
+  return invokeAdmin(
+    proposerPublicKey,
+    contract.call(
+      'propose_multisig_action',
+      new Address(proposerPublicKey).toScVal(),
+      action,
+    ),
+    signTx,
+    onHashKnown,
+  );
+}
+
+/** Approves a multisig proposal as `signerPublicKey`. */
+export function approveMultisigAction(
+  signerPublicKey: string,
+  id: number,
+  signTx: (xdr: string) => Promise<string>,
+  onHashKnown?: (hash: string) => void,
+): Promise<string> {
+  const contract = new Contract(CONTRACT_ID);
+  return invokeAdmin(
+    signerPublicKey,
+    contract.call(
+      'approve_multisig_action',
+      new Address(signerPublicKey).toScVal(),
+      nativeToScVal(BigInt(id), { type: 'u64' }),
+    ),
+    signTx,
+    onHashKnown,
+  );
+}
+
+/** Revokes `signerPublicKey`'s approval of a multisig proposal. */
+export function revokeMultisigApproval(
+  signerPublicKey: string,
+  id: number,
+  signTx: (xdr: string) => Promise<string>,
+  onHashKnown?: (hash: string) => void,
+): Promise<string> {
+  const contract = new Contract(CONTRACT_ID);
+  return invokeAdmin(
+    signerPublicKey,
+    contract.call(
+      'revoke_multisig_approval',
+      new Address(signerPublicKey).toScVal(),
+      nativeToScVal(BigInt(id), { type: 'u64' }),
+    ),
+    signTx,
+    onHashKnown,
+  );
+}
+
+/** Executes a multisig proposal once it has reached the threshold. */
+export function executeMultisigAction(
+  submitterPublicKey: string,
+  id: number,
+  signTx: (xdr: string) => Promise<string>,
+  onHashKnown?: (hash: string) => void,
+): Promise<string> {
+  const contract = new Contract(CONTRACT_ID);
+  return invokeAdmin(
+    submitterPublicKey,
+    contract.call(
+      'execute_multisig_action',
+      nativeToScVal(BigInt(id), { type: 'u64' }),
+    ),
+    signTx,
+    onHashKnown,
+  );
 }
