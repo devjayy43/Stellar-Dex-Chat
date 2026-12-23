@@ -33,6 +33,7 @@ import { useIdempotentAction } from '@/hooks/useIdempotentAction';
 import { getOrCreateClientSessionId } from '@/lib/clientSession';
 import { chatTelemetry } from '@/lib/chatTelemetry';
 import { z } from 'zod';
+import { useTranslation } from '@/contexts/TranslationContext';
 
 /** ISO 13616 MOD-97 check used by the IBAN standard. */
 function validateIbanMod97(iban: string): boolean {
@@ -162,6 +163,7 @@ export default function BankDetailsModal({
   xlmAmount,
 }: BankDetailsModalProps) {
   const modalRef = useRef<HTMLDivElement>(null);
+  const { t } = useTranslation();
   const prefersReducedMotion = useReducedMotion();
   const {
     beneficiaries,
@@ -271,12 +273,12 @@ export default function BankDetailsModal({
         if (json.success) {
           setBanks(json.data);
         } else {
-          setBanksError(json.message ?? 'Failed to load banks');
+          setBanksError(json.message ?? t('bankDetails.failedToLoadBanks'));
         }
       })
       .catch((err: unknown) => {
         if (err instanceof Error && err.name === 'AbortError') return;
-        setBanksError('Failed to load banks. Please try again.');
+        setBanksError(t('bankDetails.failedToLoadBanksRetry'));
       })
       .finally(() => {
         if (!abortController.signal.aborted) setBanksLoading(false);
@@ -284,7 +286,7 @@ export default function BankDetailsModal({
     return () => {
       abortController.abort();
     };
-  }, [isOpen]);
+  }, [isOpen, t]);
 
   // Fetch a locked quote when the user reaches step 3
   const fetchQuote = useCallback(() => {
@@ -342,10 +344,13 @@ export default function BankDetailsModal({
 
             if (status === 'success') {
               setIsPollingStatus(false);
-              pushStatusEvent('success', 'Bank transfer confirmed');
+              pushStatusEvent(
+                'success',
+                t('bankDetails.bankTransferConfirmed'),
+              );
               addNotificationRef.current(
                 'payout_success',
-                'Fiat payout successfully completed!',
+                t('bankDetails.payoutCompleted'),
               );
             } else if (status === 'failed' || status === 'reversed') {
               const failureReason: string | undefined =
@@ -353,10 +358,13 @@ export default function BankDetailsModal({
               const suffix = failureReason ? `: ${failureReason}` : '';
               setIsPollingStatus(false);
               setTransferFailureReason(failureReason ?? '');
-              pushStatusEvent(status, `Transfer ${status}${suffix}`);
+              pushStatusEvent(
+                status,
+                `${t('bankDetails.transferStatusEvent', { status: t(`bankDetails.status.${status}`) })}${suffix}`,
+              );
               addNotificationRef.current(
                 'payout_fail',
-                `Payout ${status}${suffix}`,
+                `${t('bankDetails.payoutStatusNotice', { status: t(`bankDetails.status.${status}`) })}${suffix}`,
               );
             }
           }
@@ -368,7 +376,7 @@ export default function BankDetailsModal({
     const pollInterval = setInterval(() => void pollTransfer(), 5000);
 
     return () => clearInterval(pollInterval);
-  }, [step, transferReference, transferStatus]);
+  }, [step, transferReference, transferStatus, t]);
 
   const filteredBanks = banks.filter((b) =>
     b.name.toLowerCase().includes(bankSearch.toLowerCase()),
@@ -380,7 +388,7 @@ export default function BankDetailsModal({
       .safeParse({ iban: value });
     return result.success
       ? ''
-      : (result.error.issues[0]?.message ?? 'Invalid IBAN');
+      : (result.error.issues[0]?.message ?? t('bankDetails.invalidIban'));
   };
 
   const handleIbanChange = (value: string) => {
@@ -412,7 +420,10 @@ export default function BankDetailsModal({
         .pick({ iban: true })
         .safeParse({ iban });
       if (!ibanValidation.success) {
-        setIbanError(ibanValidation.error.issues[0]?.message ?? 'Invalid IBAN');
+        setIbanError(
+          ibanValidation.error.issues[0]?.message ??
+            t('bankDetails.invalidIban'),
+        );
         setIbanTouched(true);
         return;
       }
@@ -443,7 +454,9 @@ export default function BankDetailsModal({
           xlmAmount,
         });
       } else {
-        setVerifyError(json.message ?? 'Account verification failed');
+        setVerifyError(
+          json.message ?? t('bankDetails.accountVerificationFailed'),
+        );
         chatTelemetry.fiatPayoutStep({
           action: 'account_verify_fail',
           step: 2,
@@ -452,7 +465,7 @@ export default function BankDetailsModal({
         });
       }
     } catch {
-      setVerifyError('Account verification failed. Please try again.');
+      setVerifyError(t('bankDetails.accountVerificationFailedRetry'));
       chatTelemetry.fiatPayoutStep({
         action: 'account_verify_fail',
         step: 2,
@@ -462,7 +475,7 @@ export default function BankDetailsModal({
     } finally {
       setVerifying(false);
     }
-  }, [accountNumber, iban, selectedBank, xlmAmount]);
+  }, [accountNumber, iban, selectedBank, xlmAmount, t]);
 
   const handleConfirmPayout = async () => {
     if (
@@ -492,8 +505,8 @@ export default function BankDetailsModal({
       setPayoutError('');
       setStatusEvents([]);
       setTransferFailureReason('');
-      pushStatusEvent('initiated', 'Transfer initiated');
-      addNotification('payout_pending', 'Fiat payout request is pending...');
+      pushStatusEvent('initiated', t('bankDetails.transferInitiated'));
+      addNotification('payout_pending', t('bankDetails.payoutPending'));
       try {
         // 1. Create Paystack transfer recipient
         const recipientRes = await fetch('/api/create-recipient', {
@@ -517,11 +530,11 @@ export default function BankDetailsModal({
         } = await recipientRes.json();
         if (!recipientJson.success) {
           throw new Error(
-            recipientJson.message ?? 'Failed to create transfer recipient',
+            recipientJson.message ?? t('bankDetails.recipientCreateFailed'),
           );
         }
 
-        pushStatusEvent('pending', 'Submitted to bank — awaiting confirmation');
+        pushStatusEvent('pending', t('bankDetails.submittedToBank'));
         setIsPollingStatus(true);
 
         // 2. Initiate the NGN bank transfer
@@ -549,7 +562,7 @@ export default function BankDetailsModal({
         } = await transferRes.json();
         if (!transferJson.success) {
           throw new Error(
-            transferJson.message ?? 'Failed to initiate bank transfer',
+            transferJson.message ?? t('bankDetails.transferInitiateFailed'),
           );
         }
 
@@ -586,7 +599,7 @@ export default function BankDetailsModal({
         const errorMsg =
           err instanceof Error
             ? err.message
-            : 'Payout failed. Please try again.';
+            : t('bankDetails.payoutFailedRetry');
         chatTelemetry.fiatPayoutStep({
           action: 'confirm_error',
           step: 3,
@@ -595,8 +608,14 @@ export default function BankDetailsModal({
         });
         setPayoutError(errorMsg);
         setIsPollingStatus(false);
-        pushStatusEvent('failed', `Transfer failed: ${errorMsg}`);
-        addNotification('payout_fail', `Payout failed: ${errorMsg}`);
+        pushStatusEvent(
+          'failed',
+          t('bankDetails.transferFailed', { error: errorMsg }),
+        );
+        addNotification(
+          'payout_fail',
+          t('bankDetails.payoutFailedNotice', { error: errorMsg }),
+        );
       } finally {
         setPayoutLoading(false);
       }
@@ -706,11 +725,8 @@ export default function BankDetailsModal({
       });
       const json = await res.json();
       if (json.success) {
-        pushStatusEvent('cancelled', 'Transfer cancelled');
-        addNotification(
-          'payout_cancelled',
-          'Payout was cancelled successfully.',
-        );
+        pushStatusEvent('cancelled', t('bankDetails.transferCancelled'));
+        addNotification('payout_cancelled', t('bankDetails.payoutCancelled'));
       }
     } catch (err) {
       console.error('Cancel error:', err);
@@ -731,7 +747,7 @@ export default function BankDetailsModal({
         ref={modalRef}
         role="dialog"
         aria-modal="true"
-        aria-label="Fiat payout"
+        aria-label={t('bankDetails.fiatPayout')}
         tabIndex={-1}
         className="theme-surface theme-border relative w-full max-w-md mx-4 border rounded-2xl shadow-2xl p-6"
         variants={modalVariants}
@@ -745,10 +761,10 @@ export default function BankDetailsModal({
           aria-atomic="true"
           className="sr-only"
         >
-          {step === 1 && 'Bank selection step.'}
-          {step === 2 && 'Account verification step.'}
-          {step === 3 && 'Payout confirmation step.'}
-          {step === 4 && 'Payout status step.'}
+          {step === 1 && t('bankDetails.stepBank')}
+          {step === 2 && t('bankDetails.stepVerify')}
+          {step === 3 && t('bankDetails.stepConfirm')}
+          {step === 4 && t('bankDetails.stepStatus')}
         </div>
 
         {/* Header */}
@@ -756,13 +772,13 @@ export default function BankDetailsModal({
           <div className="flex items-center gap-2">
             <Building2 className="w-5 h-5 text-blue-400" />
             <h2 className="theme-text-primary text-lg font-semibold">
-              Fiat Payout
+              {t('bankDetails.fiatPayout')}
             </h2>
           </div>
           <button
             type="button"
             onClick={handleClose}
-            aria-label="Close"
+            aria-label={t('bankDetails.close')}
             className="theme-text-muted hover:theme-text-primary transition-colors"
           >
             <X className="w-5 h-5" />
@@ -885,7 +901,7 @@ export default function BankDetailsModal({
                                   type="button"
                                   onClick={() => handleStartRename(beneficiary)}
                                   className="p-1 text-gray-400 hover:text-gray-300"
-                                  title="Rename"
+                                  title={t('bankDetails.rename')}
                                 >
                                   <Edit2 className="w-3.5 h-3.5" />
                                 </button>
@@ -895,7 +911,7 @@ export default function BankDetailsModal({
                                     handleDeleteBeneficiary(beneficiary.id)
                                   }
                                   className="p-1 text-gray-400 hover:text-red-400"
-                                  title="Delete"
+                                  title={t('bankDetails.delete')}
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
                                 </button>
@@ -908,7 +924,9 @@ export default function BankDetailsModal({
                   </div>
                 )}
 
-                <p className="text-sm text-gray-400 mb-4">Select your bank</p>
+                <p className="text-sm text-gray-400 mb-4">
+                  {t('bankDetails.selectBank')}
+                </p>
 
                 {banksLoading ? (
                   <SkeletonWallet />
@@ -925,7 +943,7 @@ export default function BankDetailsModal({
                         type="text"
                         value={bankSearch}
                         onChange={(e) => setBankSearch(e.target.value)}
-                        placeholder="Search banks…"
+                        placeholder={t('bankDetails.searchBanks')}
                         className="w-full theme-input border theme-input-border rounded-lg pl-9 pr-4 py-2 placeholder-gray-500 focus:outline-none focus:border-blue-500 text-sm"
                       />
                     </div>
@@ -933,7 +951,7 @@ export default function BankDetailsModal({
                     <div className="max-h-52 overflow-y-auto space-y-1 pr-1">
                       {filteredBanks.length === 0 ? (
                         <p className="text-gray-500 text-sm text-center py-4">
-                          No banks found
+                          {t('bankDetails.noBanksFound')}
                         </p>
                       ) : (
                         filteredBanks.map((bank) => (
@@ -994,12 +1012,12 @@ export default function BankDetailsModal({
                   </span>
                 </p>
                 <p className="text-sm text-gray-400 mb-4">
-                  Enter your account number
+                  {t('bankDetails.enterAccountNumber')}
                 </p>
 
                 <div className="mb-3">
                   <label className="block text-sm text-gray-400 mb-1">
-                    Account Number
+                    {t('bankDetails.accountNumber')}
                   </label>
                   <input
                     type="text"
@@ -1059,7 +1077,7 @@ export default function BankDetailsModal({
                       className="flex items-center gap-1 mt-1 text-xs text-green-400"
                     >
                       <CheckCircle className="w-3 h-3 flex-shrink-0" />
-                      IBAN format valid
+                      {t('bankDetails.ibanFormatValid')}
                     </motion.p>
                   )}
                 </div>
@@ -1072,7 +1090,7 @@ export default function BankDetailsModal({
                     className="flex items-center gap-2 text-blue-400 text-sm mb-3"
                   >
                     <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Verifying account…</span>
+                    <span>{t('bankDetails.verifying')}</span>
                   </motion.div>
                 )}
 
@@ -1111,7 +1129,7 @@ export default function BankDetailsModal({
                         className="flex items-center gap-2 text-sm text-blue-400 hover:text-blue-300 transition-colors"
                       >
                         <UserPlus className="w-4 h-4" />
-                        Save beneficiary for future use
+                        {t('bankDetails.saveBeneficiary')}
                       </button>
                     )}
 
@@ -1156,7 +1174,7 @@ export default function BankDetailsModal({
                             className="flex-1 flex items-center justify-center gap-1 bg-blue-600 hover:bg-blue-700 text-white text-sm py-2 rounded-lg transition-colors"
                           >
                             <Save className="w-3.5 h-3.5" />
-                            Save
+                            {t('bankDetails.save')}
                           </button>
                           <button
                             type="button"
@@ -1167,7 +1185,7 @@ export default function BankDetailsModal({
                             }}
                             className="px-3 py-2 text-gray-400 hover:text-white text-sm transition-colors"
                           >
-                            Cancel
+                            {t('common.cancel')}
                           </button>
                         </div>
                       </motion.div>
@@ -1181,7 +1199,7 @@ export default function BankDetailsModal({
                     onClick={() => setStep(1)}
                     className="flex-1 bg-gray-700 hover:bg-gray-600 text-white py-3 rounded-lg font-medium transition-colors"
                   >
-                    Back
+                    {t('bankDetails.back')}
                   </button>
                   <button
                     type="button"
@@ -1209,19 +1227,23 @@ export default function BankDetailsModal({
             >
               <div>
                 <p className="theme-text-secondary text-sm mb-4">
-                  Review your payout details
+                  {t('bankDetails.reviewPayout')}
                 </p>
 
                 <div className="theme-surface-muted theme-border rounded-xl border p-4 space-y-3 mb-4">
                   <div className="flex justify-between text-sm">
-                    <span className="theme-text-secondary">XLM deposited</span>
+                    <span className="theme-text-secondary">
+                      {t('bankDetails.xlmDeposited')}
+                    </span>
                     <span className="theme-text-primary font-medium">
                       {xlmAmount} XLM
                     </span>
                   </div>
 
                   <div className="flex justify-between text-sm items-center">
-                    <span className="theme-text-secondary">Estimated NGN</span>
+                    <span className="theme-text-secondary">
+                      {t('bankDetails.estimatedNgn')}
+                    </span>
                     {quoteLoading ? (
                       <Loader2 className="w-4 h-4 text-blue-400 animate-spin" />
                     ) : lockedQuote !== null ? (
@@ -1243,7 +1265,7 @@ export default function BankDetailsModal({
                       className="flex items-center gap-2 text-amber-400 text-xs"
                     >
                       <AlertCircle className="w-3 h-3 flex-shrink-0" />
-                      Estimated rate: live market prices are unavailable.
+                      {t('bankDetails.estimatedRateUnavailable')}
                     </p>
                   )}
 
@@ -1252,7 +1274,7 @@ export default function BankDetailsModal({
                     <div className="flex items-center justify-between text-xs pt-1">
                       <span className="theme-text-muted flex items-center gap-1">
                         <Clock className="w-3 h-3" />
-                        Quote locked
+                        {t('bankDetails.quoteLocked')}
                       </span>
                       {quoteSecondsLeft > 0 ? (
                         <span
@@ -1272,7 +1294,7 @@ export default function BankDetailsModal({
                         </span>
                       ) : (
                         <span className="text-red-400 font-medium">
-                          Expired
+                          {t('bankDetails.expired')}
                         </span>
                       )}
                     </div>
@@ -1280,20 +1302,24 @@ export default function BankDetailsModal({
 
                   <div className="theme-border border-t pt-3 space-y-3">
                     <div className="flex justify-between text-sm">
-                      <span className="theme-text-secondary">Bank</span>
+                      <span className="theme-text-secondary">
+                        {t('bankDetails.bank')}
+                      </span>
                       <span className="theme-text-primary font-medium">
                         {selectedBank?.name}
                       </span>
                     </div>
                     <div className="flex justify-between text-sm">
-                      <span className="theme-text-secondary">Account name</span>
+                      <span className="theme-text-secondary">
+                        {t('bankDetails.accountName')}
+                      </span>
                       <span className="theme-text-primary font-medium">
                         {verifiedAccount?.account_name}
                       </span>
                     </div>
                     <div className="flex justify-between text-sm">
                       <span className="theme-text-secondary">
-                        Account number
+                        {t('bankDetails.accountNumberDetail')}
                       </span>
                       <span className="theme-text-primary font-medium font-mono">
                         {accountNumber}
@@ -1304,12 +1330,12 @@ export default function BankDetailsModal({
 
                 <div className="mb-4">
                   <label className="theme-text-secondary block text-sm mb-1">
-                    Optional payout note
+                    {t('bankDetails.optionalPayoutNote')}
                   </label>
                   <textarea
                     value={payoutNote}
                     onChange={(e) => setPayoutNote(e.target.value)}
-                    placeholder="Add a note for this payout"
+                    placeholder={t('bankDetails.notePlaceholder')}
                     rows={2}
                     maxLength={160}
                     className="theme-input w-full border rounded-lg px-4 py-3 text-sm focus:outline-none focus:border-blue-500 resize-none"
@@ -1326,7 +1352,7 @@ export default function BankDetailsModal({
                   >
                     <div className="flex items-center gap-2">
                       <AlertCircle className="w-4 h-4 flex-shrink-0" />
-                      <span>Quote expired. Refresh to continue.</span>
+                      <span>{t('bankDetails.quoteExpired')}</span>
                     </div>
                     <button
                       type="button"
@@ -1337,7 +1363,7 @@ export default function BankDetailsModal({
                       <RefreshCw
                         className={`w-3.5 h-3.5 ${quoteLoading ? 'animate-spin' : ''}`}
                       />
-                      Refresh
+                      {t('bankDetails.refresh')}
                     </button>
                   </motion.div>
                 )}
@@ -1361,7 +1387,7 @@ export default function BankDetailsModal({
                     disabled={payoutLoading}
                     className="theme-secondary-button flex-1 disabled:opacity-50 py-3 rounded-lg font-medium transition-colors"
                   >
-                    Back
+                    {t('bankDetails.back')}
                   </button>
                   <button
                     type="button"
@@ -1378,10 +1404,10 @@ export default function BankDetailsModal({
                     {payoutLoading || isPayoutProcessing ? (
                       <>
                         <Loader2 className="w-4 h-4 animate-spin" />
-                        Processing…
+                        {t('bankDetails.processing')}
                       </>
                     ) : (
-                      'Confirm Payout'
+                      t('bankDetails.confirmPayout')
                     )}
                   </button>
                 </div>
@@ -1395,7 +1421,7 @@ export default function BankDetailsModal({
                     className="mt-6"
                   >
                     <p className="theme-text-muted text-xs font-semibold uppercase tracking-wider mb-3">
-                      Transfer Status
+                      {t('bankDetails.transferStatus')}
                     </p>
                     <TransferTimeline
                       events={statusEvents.map((event) => ({
@@ -1451,23 +1477,25 @@ export default function BankDetailsModal({
 
                 <p className="text-white font-semibold text-lg mb-2 capitalize">
                   {transferStatus === 'pending'
-                    ? 'Processing Payout...'
+                    ? t('bankDetails.processingPayout')
                     : transferStatus === 'success'
-                      ? 'Payout Successful!'
-                      : 'Payout Failed'}
+                      ? t('bankDetails.payoutSuccessful')
+                      : t('bankDetails.payoutFailed')}
                 </p>
                 <p className="text-gray-400 text-sm mb-6">
                   {transferStatus === 'pending'
-                    ? 'Your bank transfer is processing. This usually takes a few minutes.'
+                    ? t('bankDetails.processingMessage')
                     : transferStatus === 'success'
-                      ? 'The funds have been successfully sent to your bank account.'
+                      ? t('bankDetails.successMessage')
                       : transferFailureReason
-                        ? `There was an issue processing your bank transfer: ${transferFailureReason}. Please contact support.`
-                        : 'There was an issue processing your bank transfer. Please contact support.'}
+                        ? t('bankDetails.failedReasonMessage', {
+                            reason: transferFailureReason,
+                          })
+                        : t('bankDetails.failedMessage')}
                 </p>
                 {payoutNote && (
                   <p className="theme-text-secondary text-xs mb-6">
-                    Note:{' '}
+                    {t('bankDetails.note')}:{' '}
                     <span className="theme-text-primary">{payoutNote}</span>
                   </p>
                 )}
@@ -1475,7 +1503,7 @@ export default function BankDetailsModal({
                 {transferReference && (
                   <div className="theme-surface-muted rounded-lg px-4 py-3 mb-6 text-left">
                     <p className="theme-text-muted text-xs mb-1">
-                      Transfer Reference
+                      {t('bankDetails.transferReference')}
                     </p>
                     <div className="flex items-center gap-1.5">
                       <p className="theme-text-primary font-mono text-sm break-all">
@@ -1495,7 +1523,7 @@ export default function BankDetailsModal({
                     className="mb-6 text-left"
                   >
                     <p className="theme-text-muted text-xs font-semibold uppercase tracking-wider mb-3">
-                      Transfer History
+                      {t('bankDetails.transferHistory')}
                     </p>
                     <TransferTimeline
                       events={statusEvents.map((event) => ({
@@ -1526,7 +1554,7 @@ export default function BankDetailsModal({
                   onClick={handleClose}
                   className="theme-primary-button w-full py-3 rounded-lg font-medium transition-colors"
                 >
-                  Close
+                  {t('bankDetails.close')}
                 </button>
               </div>
             </motion.div>

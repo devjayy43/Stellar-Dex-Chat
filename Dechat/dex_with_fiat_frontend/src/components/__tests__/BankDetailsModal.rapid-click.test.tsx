@@ -10,6 +10,26 @@ import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import BankDetailsModal from '../BankDetailsModal';
 import * as cryptoPriceService from '@/lib/cryptoPriceService';
 
+vi.mock('@/contexts/TranslationContext', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('@/contexts/TranslationContext')>();
+  const en = (await import('@/locales/en.json')).default;
+  const lookup = (key: string, params?: Record<string, string | number>) => {
+    const value = key
+      .split('.')
+      .reduce<unknown>((node, k) => (node as Record<string, unknown>)?.[k], en);
+    if (typeof value !== 'string') return key;
+    return Object.entries(params ?? {}).reduce(
+      (acc, [k, v]) => acc.replace(`{${k}}`, String(v)),
+      value,
+    );
+  };
+  return {
+    ...actual,
+    useTranslation: () => ({ t: lookup, locale: 'en', setLocale: () => {} }),
+  };
+});
+
 vi.mock('@/hooks/useNotifications', () => ({
   useNotifications: () => ({ addNotification: vi.fn() }),
 }));
