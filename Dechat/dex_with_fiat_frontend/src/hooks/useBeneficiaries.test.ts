@@ -823,21 +823,19 @@ describe('useBeneficiaries', () => {
         );
       }
 
+      /* eslint-disable react/no-children-prop -- ErrorBoundary takes children as a prop here */
       render(
-        createElement(
-          ErrorBoundary,
-          // eslint-disable-next-line react/no-children-prop
-          {
-            title: 'Beneficiaries Error',
-            message: 'Unable to load beneficiaries.',
-            retryLabel: 'Retry',
-            onRetry: () => {
-              shouldFail = false;
-            },
-            children: createElement(BeneficiariesConsumer),
+        createElement(ErrorBoundary, {
+          title: 'Beneficiaries Error',
+          message: 'Unable to load beneficiaries.',
+          retryLabel: 'Retry',
+          onRetry: () => {
+            shouldFail = false;
           },
-        ),
+          children: createElement(BeneficiariesConsumer),
+        }),
       );
+      /* eslint-enable react/no-children-prop */
 
       await waitFor(() => {
         expect(screen.getByText('Beneficiaries Error')).toBeInTheDocument();
